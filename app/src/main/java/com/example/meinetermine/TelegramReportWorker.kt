@@ -10,6 +10,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 class TelegramReportWorker(
     appContext: Context,
@@ -52,10 +54,12 @@ class TelegramReportWorker(
                     }
 
                 val messages = createMessages(futureTermine)
+                val csvBackup = BackupManager.createCsv(futureTermine)
                 for (chatId in AppConfig.TELEGRAM_RECIPIENT_IDS.distinct()) {
                     for (message in messages) {
                         sendMessage(chatId, message)
                     }
+                    sendCsvBackup(chatId, csvBackup)
                 }
             }
 
@@ -156,6 +160,56 @@ class TelegramReportWorker(
                     } else {
                         "Telegram API error: HTTP $status"
                     }
+                )
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun sendCsvBackup(chatId: Long, csv: String) {
+        val boundary = "MeineTermineTelegram${System.currentTimeMillis()}"
+        val endpoint = URL(
+            "https://api.telegram.org/bot${AppConfig.TELEGRAM_BOT_TOKEN}/sendDocument"
+        )
+        val connection = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            doOutput = true
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+
+        try {
+            val filename = "termine_backup_" + ZonedDateTime.now(AppConfig.GERMANY_ZONE_ID)
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".csv"
+
+            connection.outputStream.use { output ->
+                fun write(value: String) = output.write(value.toByteArray(StandardCharsets.UTF_8))
+
+                write("--$boundary\r\n")
+                write("Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n")
+                write("$chatId\r\n")
+                write("--$boundary\r\n")
+                write("Content-Disposition: form-data; name=\"caption\"\r\n\r\n")
+                write("Актуальные термины — резервная копия CSV\r\n")
+                write("--$boundary\r\n")
+                write("Content-Disposition: form-data; name=\"document\"; filename=\"$filename\"\r\n")
+                write("Content-Type: text/csv; charset=UTF-8\r\n\r\n")
+                output.write(csv.toByteArray(StandardCharsets.UTF_8))
+                write("\r\n--$boundary--\r\n")
+            }
+
+            val status = connection.responseCode
+            val response = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val apiOk = runCatching { JSONObject(response).optBoolean("ok", false) }.getOrDefault(false)
+            if (status !in 200..299 || !apiOk) {
+                val description = runCatching { JSONObject(response).optString("description") }
+                    .getOrDefault("")
+                throw IllegalStateException(
+                    if (description.isNotBlank()) "Telegram API: $description"
+                    else "Telegram document API error: HTTP $status"
                 )
             }
         } finally {

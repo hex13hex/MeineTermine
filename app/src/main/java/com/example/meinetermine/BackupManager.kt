@@ -17,6 +17,27 @@ object BackupManager {
         return Gson().toJson(backup)
     }
 
+    fun createCsv(termine: List<TerminEntity>): String {
+        val builder = StringBuilder().append('\uFEFF')
+        appendCsvRow(
+            builder,
+            listOf("id", "date", "time", "scheduled_at_millis", "description")
+        )
+        termine.forEach { termin ->
+            appendCsvRow(
+                builder,
+                listOf(
+                    termin.id.toString(),
+                    termin.date,
+                    termin.time,
+                    termin.scheduledAtMillis.toString(),
+                    termin.description
+                )
+            )
+        }
+        return builder.toString()
+    }
+
     fun parseJson(json: String): List<TerminBackup> {
         val type = object : com.google.gson.reflect.TypeToken<List<TerminBackup>>() {}.type
 
@@ -83,5 +104,11 @@ object BackupManager {
             rows += row.toList()
         }
         return rows
+    }
+
+    private fun appendCsvRow(builder: StringBuilder, values: List<String>) {
+        builder.append(values.joinToString(",") { value ->
+            "\"${value.replace("\"", "\"\"")}\""
+        }).append("\r\n")
     }
 }

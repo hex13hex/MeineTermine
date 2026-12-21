@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
@@ -87,7 +88,7 @@ import androidx.compose.material.icons.filled.EventAvailable
 import android.widget.Toast
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AssistChip
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
 
@@ -285,10 +286,13 @@ fun App(dao: TerminDao) {
 
     val termine by dao.observeAll().collectAsState(initial = emptyList())
     val statisticsStore = remember { StatisticsStore(context.applicationContext) }
+    val descriptionHistoryStore = remember { DescriptionHistoryStore(context.applicationContext) }
     var totalEverCreated by remember { mutableLongStateOf(0L) }
+    var popularDescriptions by remember { mutableStateOf(emptyList<String>()) }
 
-    LaunchedEffect(termine.size) {
+    LaunchedEffect(termine) {
         totalEverCreated = statisticsStore.getTotalEverCreated(termine.size)
+        popularDescriptions = descriptionHistoryStore.topDescriptions(termine)
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -381,6 +385,7 @@ fun App(dao: TerminDao) {
 
         AddTerminScreen(
             terminToEdit = editingTermin,
+            popularDescriptions = popularDescriptions,
 
             onBack = {
                 showAddScreen = false
@@ -429,6 +434,7 @@ fun App(dao: TerminDao) {
                         dao.update(updatedTermin)
                         ReminderScheduler.scheduleReminders(context, updatedTermin)
                         ReminderScheduler.scheduleAutoDelete(context, updatedTermin)
+                        descriptionHistoryStore.recordAll(listOf(updatedTermin.description))
                     } else {
                         val alarmManager = context.getSystemService(Context.ALARM_SERVICE)
                                 as android.app.AlarmManager
@@ -444,6 +450,7 @@ fun App(dao: TerminDao) {
                             }
                         }
                         statisticsStore.addCreated(termineToSave.size)
+                        descriptionHistoryStore.recordAll(termineToSave.map { it.description })
 
                         withContext(Dispatchers.Main) {
                             if (needsExactAlarmPermission) openExactAlarmSettings(context)
@@ -451,6 +458,7 @@ fun App(dao: TerminDao) {
                     }
 
                     withContext(Dispatchers.Main) {
+                        popularDescriptions = descriptionHistoryStore.topDescriptions(emptyList())
                         showAddScreen = false
                         editingTermin = null
                     }
@@ -531,11 +539,6 @@ fun App(dao: TerminDao) {
                         }
                     }
 
-                    Toast.makeText(
-                        context,
-                        "Отправка поставлена в очередь.",
-                        Toast.LENGTH_SHORT
-                    ).show()
                     Toast.makeText(
                         context,
                         "Отправка поставлена в очередь.",
@@ -656,10 +659,12 @@ fun App(dao: TerminDao) {
                             TerminMaintenance.cancelAll(context, dao.getAll())
                             dao.replaceAll(termine)
                             statisticsStore.addCreated(termine.size)
+                            descriptionHistoryStore.recordAll(termine.map { it.description })
 
                             val savedTermine = dao.getAll()
 
                             withContext(Dispatchers.Main) {
+                                popularDescriptions = descriptionHistoryStore.topDescriptions(emptyList())
                                 importedTermine = null
                             }
 
@@ -930,6 +935,23 @@ fun TerminListScreen(
                                 }
                             )
                         }
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (telegramSending) {
+                                        "Отправка в Telegram…"
+                                    } else {
+                                        "Отправить термины в Telegram"
+                                    }
+                                )
+                            },
+                            enabled = !telegramSending,
+                            onClick = {
+                                menuExpanded = false
+                                onTelegramSendClick()
+                            }
+                        )
                     }
                 }
             )
@@ -961,22 +983,6 @@ fun TerminListScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text("Терминов пока нет")
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onTelegramSendClick,
-                    enabled = !telegramSending,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (telegramSending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(end = 8.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Text("Отправка в Telegram…")
-                    } else {
-                        Text("Отправить термины в Telegram")
-                    }
-                }
             }
 
         } else {
@@ -1019,25 +1025,6 @@ fun TerminListScreen(
                             )
                         )
                     }
-                }
-
-                item {
-                    Button(
-                        onClick = onTelegramSendClick,
-                        enabled = !telegramSending,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (telegramSending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.padding(end = 8.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Text("Отправка в Telegram…")
-                        } else {
-                            Text("Отправить термины в Telegram")
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
                 }
 
                 if (todayTermine.isNotEmpty()) {
@@ -1409,6 +1396,7 @@ fun TerminCard(
 @Composable
 fun AddTerminScreen(
     terminToEdit: TerminEntity?,
+    popularDescriptions: List<String>,
     onBack: () -> Unit,
     onSave: (TerminEntity, TerminType) -> Unit
 ) {
@@ -1628,6 +1616,28 @@ fun AddTerminScreen(
             )
 
             // ОПИСАНИЕ
+
+            if (terminToEdit == null && popularDescriptions.isNotEmpty()) {
+                Text(
+                    text = "Часто используемые описания",
+                    style = MaterialTheme.typography.titleSmall
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(popularDescriptions, key = { it }) { popularDescription ->
+                        AssistChip(
+                            onClick = { description = popularDescription },
+                            label = { Text(popularDescription) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             OutlinedTextField(
                 value = description,

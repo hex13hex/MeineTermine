@@ -39,4 +39,23 @@ class ExampleUnitTest {
         assertEquals(42L, backup.single().id)
         assertEquals("Врач, \"кабинет 3\"", backup.single().description)
     }
+
+    @Test
+    fun createCsv_roundTripsForTelegramBackup() {
+        val source = listOf(
+            TerminEntity(
+                id = 7,
+                date = "21.12.2026",
+                time = "15:00",
+                scheduledAtMillis = 1797861600000,
+                description = "Врач, кабинет 3"
+            )
+        )
+
+        val restored = BackupManager.parseCsv(BackupManager.createCsv(source))
+
+        assertEquals(1, restored.size)
+        assertEquals(7L, restored.single().id)
+        assertEquals("Врач, кабинет 3", restored.single().description)
+    }
 }
